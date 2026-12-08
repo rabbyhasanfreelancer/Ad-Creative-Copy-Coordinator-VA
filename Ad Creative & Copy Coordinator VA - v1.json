@@ -1,0 +1,888 @@
+{
+  "name": "Ad Creative & Copy Coordinator VA - v1",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "b9e35dbb-265d-431a-9023-bb47923236b9",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -288,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 10
+            }
+          ]
+        }
+      },
+      "id": "13858904-9fae-42f3-8501-3740a54a9012",
+      "name": "Weekly - Monday 9am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -288,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check Fatigue, Priority and Platform Spec (deterministic - do not let AI guess specs)\nreturn $input.all().map(item => {\n  const d = item.json;\n  const specMap = {\n    'Meta|Image': '1080x1080 (1:1)',\n    'Meta|Video': '1080x1350 (4:5)',\n    'Meta|Carousel': '1080x1080 (1:1) per card',\n    'TikTok|UGC Video': '1080x1920 (9:16)',\n    'TikTok|Video': '1080x1920 (9:16)'\n  };\n  const spec = specMap[d.Platform + '|' + d.Asset_Type] || '1080x1080 (1:1)';\n  let priority = 'Keep_Testing';\n  if (d.ROAS < 1.5 || d.Days_Running >= 21) priority = 'Refresh_Now';\n  else if (d.ROAS >= 4) priority = 'Scale_Creative';\n  else if (d.Days_Running >= 14) priority = 'Refresh_Soon';\n  const approval = priority === 'Refresh_Now' ? 'Needs New Creative' : (priority === 'Scale_Creative' ? 'Make Variations' : 'Approved - Keep Running');\n  return { json: { ...d, Platform_Spec: spec, Priority: priority, Approval_Status: approval } };\n});"
+      },
+      "id": "ee8de39e-8574-4f1c-bc74-328ff555ca79",
+      "name": "Check Fatigue & Specs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        320,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Summarize All Campaigns - MUST return exactly 1 item so AI Agent gets ALL campaigns at once\nconst campaigns = $input.all().map(i => i.json);\nreturn [{ json: {\n  total_campaigns: campaigns.length,\n  refresh_now: campaigns.filter(c => c.Priority === 'Refresh_Now'),\n  scale_creative: campaigns.filter(c => c.Priority === 'Scale_Creative'),\n  all_campaigns: campaigns\n} }];"
+      },
+      "id": "2f4aadce-fc14-4cc1-9f34-8b6ef60c0ee5",
+      "name": "Summarize All Campaigns",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        528,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Create fresh ad creative and copy for these campaigns:\n{{ JSON.stringify($json) }}\n\nRules you MUST follow:\n1. Use ONLY the campaigns in all_campaigns. Do not invent campaigns, assets or specs.\n2. Asset Plan: use ONLY the Asset_Name, Asset_Type, Platform_Spec and Approval_Status given in the data.\n3. Copy Variations: exactly 2 variations per campaign (8 lines total).\n4. Every other section: exactly 1 line per campaign (4 lines each).\n5. Every line must start with \"- \" and fields must be separated by \" | \" in the exact order shown.\n\nWrite with EXACTLY these 5 headings, in this order:\n## Copy Variations\n- Campaign | Headline | Primary Text | CTA | Angle\n## Creative Briefs\n- Campaign | Hook | Angle | Format | Visual Direction | CTA\n## Asset Plan\n- Campaign | Asset Name | Asset Type | Platform Spec | Status\n## Testing Plan\n- Campaign | Test Variable | Variant A | Variant B | Success Metric\n## Performance Notes\n- Campaign | Note (mention its ROAS and CTR) | Action (Refresh Now / Scale Creative / Refresh Soon / Keep Testing)",
+        "options": {
+          "systemMessage": "You are an Ad Creative & Copy Coordinator VA. Keep ads fresh: write clear, benefit-led copy variations, practical creative briefs and organised asset plans. Never invent a platform spec, asset name or performance number - use only the data given. Follow the exact heading, line-count and pipe format requested."
+        }
+      },
+      "id": "06017ada-7aef-4e0b-b9f8-f2a70e9b39ca",
+      "name": "AI Agent - Creative & Copy",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        704,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3-flash-preview",
+        "options": {}
+      },
+      "id": "0b9c65a3-79cf-486d-a0b9-2380daab5afa",
+      "name": "Google Gemini Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        688,
+        400
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "iNCKeKmQ2aJs3rAr",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "function getSection(text, names) {\n  const lines = text.split('\\n');\n  let inSec = false, out = [];\n  for (const line of lines) {\n    const clean = line.replace(/[*#]/g,'').trim().toLowerCase();\n    const isHeading = /^#{1,4}\\s/.test(line.trim()) || names.some(n => clean === n.toLowerCase());\n    if (names.some(n => clean === n.toLowerCase())) { inSec = true; continue; }\n    if (inSec && /^#{1,4}\\s/.test(line.trim())) break;\n    if (inSec) out.push(line);\n  }\n  return out.filter(l => l.trim().startsWith('-') || /^\\d+\\./.test(l.trim()));\n}\nfunction parts(line){ return line.replace(/^[-*\\s]+/,'').replace(/^\\d+\\.\\s+/,'').split('|').map(s=>s.replace(/\\*\\*/g,'').trim()); }\nconst text = $input.first().json.output || '';\nconst today = new Date().toISOString().slice(0,10);\n\nreturn getSection(text, ['Copy Variations']).map((line,idx) => { const p = parts(line); return { json: { Date: today, Campaign: p[0]||'', Variation_No: idx+1, Headline: p[1]||'', Primary_Text: p[2]||'', CTA: p[3]||'', Angle: p[4]||'' } }; });"
+      },
+      "id": "ccc3b0b4-2828-451c-9ecb-bdeb822e9d4e",
+      "name": "Copy Variations Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1072,
+        -32
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM",
+          "mode": "list",
+          "cachedResultName": "Ad Creative & Copy Coordinator VA",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 733229133,
+          "mode": "list",
+          "cachedResultName": "Copy_Variations",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM/edit#gid=733229133"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $json.Date }}",
+            "Campaign": "={{ $json.Campaign }}",
+            "Variation_No": "={{ $json.Variation_No }}",
+            "Headline": "={{ $json.Headline }}",
+            "Primary_Text": "={{ $json.Primary_Text }}",
+            "CTA": "={{ $json.CTA }}",
+            "Angle": "={{ $json.Angle }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Campaign",
+              "displayName": "Campaign",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Variation_No",
+              "displayName": "Variation_No",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Headline",
+              "displayName": "Headline",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Primary_Text",
+              "displayName": "Primary_Text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "CTA",
+              "displayName": "CTA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Angle",
+              "displayName": "Angle",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "569ec76b-2a45-4cdd-8cce-bd819f71f0bc",
+      "name": "Append - Copy_Variations",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1296,
+        -32
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "LNFMwFisqnbM0MXM",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "function getSection(text, names) {\n  const lines = text.split('\\n');\n  let inSec = false, out = [];\n  for (const line of lines) {\n    const clean = line.replace(/[*#]/g,'').trim().toLowerCase();\n    const isHeading = /^#{1,4}\\s/.test(line.trim()) || names.some(n => clean === n.toLowerCase());\n    if (names.some(n => clean === n.toLowerCase())) { inSec = true; continue; }\n    if (inSec && /^#{1,4}\\s/.test(line.trim())) break;\n    if (inSec) out.push(line);\n  }\n  return out.filter(l => l.trim().startsWith('-') || /^\\d+\\./.test(l.trim()));\n}\nfunction parts(line){ return line.replace(/^[-*\\s]+/,'').replace(/^\\d+\\.\\s+/,'').split('|').map(s=>s.replace(/\\*\\*/g,'').trim()); }\nconst text = $input.first().json.output || '';\nconst today = new Date().toISOString().slice(0,10);\n\nreturn getSection(text, ['Creative Briefs']).map(line => { const p = parts(line); return { json: { Date: today, Campaign: p[0]||'', Hook: p[1]||'', Angle: p[2]||'', Format: p[3]||'', Visual_Direction: p[4]||'', CTA: p[5]||'' } }; });"
+      },
+      "id": "4fd22b83-500a-42fc-84ce-6f3adcc354b5",
+      "name": "Creative Briefs Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1072,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM",
+          "mode": "list",
+          "cachedResultName": "Ad Creative & Copy Coordinator VA",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 535847750,
+          "mode": "list",
+          "cachedResultName": "Creative_Briefs",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM/edit#gid=535847750"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $json.Date }}",
+            "Campaign": "={{ $json.Campaign }}",
+            "Hook": "={{ $json.Hook }}",
+            "Angle": "={{ $json.Angle }}",
+            "Format": "={{ $json.Format }}",
+            "Visual_Direction": "={{ $json.Visual_Direction }}",
+            "CTA": "={{ $json.CTA }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Campaign",
+              "displayName": "Campaign",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Hook",
+              "displayName": "Hook",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Angle",
+              "displayName": "Angle",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Format",
+              "displayName": "Format",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Visual_Direction",
+              "displayName": "Visual_Direction",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "CTA",
+              "displayName": "CTA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "6dc693c4-fd35-4a8e-904f-1ad6e1430a2d",
+      "name": "Append - Creative_Briefs",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1296,
+        176
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "LNFMwFisqnbM0MXM",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "function getSection(text, names) {\n  const lines = text.split('\\n');\n  let inSec = false, out = [];\n  for (const line of lines) {\n    const clean = line.replace(/[*#]/g,'').trim().toLowerCase();\n    const isHeading = /^#{1,4}\\s/.test(line.trim()) || names.some(n => clean === n.toLowerCase());\n    if (names.some(n => clean === n.toLowerCase())) { inSec = true; continue; }\n    if (inSec && /^#{1,4}\\s/.test(line.trim())) break;\n    if (inSec) out.push(line);\n  }\n  return out.filter(l => l.trim().startsWith('-') || /^\\d+\\./.test(l.trim()));\n}\nfunction parts(line){ return line.replace(/^[-*\\s]+/,'').replace(/^\\d+\\.\\s+/,'').split('|').map(s=>s.replace(/\\*\\*/g,'').trim()); }\nconst text = $input.first().json.output || '';\nconst today = new Date().toISOString().slice(0,10);\n\nreturn getSection(text, ['Asset Plan']).map(line => { const p = parts(line); return { json: { Date: today, Campaign: p[0]||'', Asset_Name: p[1]||'', Asset_Type: p[2]||'', Platform_Spec: p[3]||'', Status: p[4]||'' } }; });"
+      },
+      "id": "1d124468-6120-472b-9cd4-dffdaa6c7d15",
+      "name": "Asset Plan Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1072,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM",
+          "mode": "list",
+          "cachedResultName": "Ad Creative & Copy Coordinator VA",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 608259756,
+          "mode": "list",
+          "cachedResultName": "Asset_Plan",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM/edit#gid=608259756"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $json.Date }}",
+            "Campaign": "={{ $json.Campaign }}",
+            "Asset_Name": "={{ $json.Asset_Name }}",
+            "Asset_Type": "={{ $json.Asset_Type }}",
+            "Platform_Spec": "={{ $json.Platform_Spec }}",
+            "Status": "={{ $json.Status }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Campaign",
+              "displayName": "Campaign",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Asset_Name",
+              "displayName": "Asset_Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Asset_Type",
+              "displayName": "Asset_Type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Platform_Spec",
+              "displayName": "Platform_Spec",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "376b46e3-2f91-4b27-bc36-05968c2a7a04",
+      "name": "Append - Asset_Plan",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1296,
+        368
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "LNFMwFisqnbM0MXM",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "function getSection(text, names) {\n  const lines = text.split('\\n');\n  let inSec = false, out = [];\n  for (const line of lines) {\n    const clean = line.replace(/[*#]/g,'').trim().toLowerCase();\n    const isHeading = /^#{1,4}\\s/.test(line.trim()) || names.some(n => clean === n.toLowerCase());\n    if (names.some(n => clean === n.toLowerCase())) { inSec = true; continue; }\n    if (inSec && /^#{1,4}\\s/.test(line.trim())) break;\n    if (inSec) out.push(line);\n  }\n  return out.filter(l => l.trim().startsWith('-') || /^\\d+\\./.test(l.trim()));\n}\nfunction parts(line){ return line.replace(/^[-*\\s]+/,'').replace(/^\\d+\\.\\s+/,'').split('|').map(s=>s.replace(/\\*\\*/g,'').trim()); }\nconst text = $input.first().json.output || '';\nconst today = new Date().toISOString().slice(0,10);\n\nreturn getSection(text, ['Testing Plan']).map(line => { const p = parts(line); return { json: { Date: today, Campaign: p[0]||'', Test_Variable: p[1]||'', Variant_A: p[2]||'', Variant_B: p[3]||'', Success_Metric: p[4]||'' } }; });"
+      },
+      "id": "031e11a7-ab89-4906-b017-65a1e0bad0a1",
+      "name": "Testing Plan Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1072,
+        576
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM",
+          "mode": "list",
+          "cachedResultName": "Ad Creative & Copy Coordinator VA",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 407369049,
+          "mode": "list",
+          "cachedResultName": "Testing_Plan",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM/edit#gid=407369049"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $json.Date }}",
+            "Campaign": "={{ $json.Campaign }}",
+            "Test_Variable": "={{ $json.Test_Variable }}",
+            "Variant_A": "={{ $json.Variant_A }}",
+            "Variant_B": "={{ $json.Variant_B }}",
+            "Success_Metric": "={{ $json.Success_Metric }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Campaign",
+              "displayName": "Campaign",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Test_Variable",
+              "displayName": "Test_Variable",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Variant_A",
+              "displayName": "Variant_A",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Variant_B",
+              "displayName": "Variant_B",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Success_Metric",
+              "displayName": "Success_Metric",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "4320809a-b239-4ef2-95e6-f44e88c2f34a",
+      "name": "Append - Testing_Plan",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1296,
+        576
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "LNFMwFisqnbM0MXM",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "function getSection(text, names) {\n  const lines = text.split('\\n');\n  let inSec = false, out = [];\n  for (const line of lines) {\n    const clean = line.replace(/[*#]/g,'').trim().toLowerCase();\n    const isHeading = /^#{1,4}\\s/.test(line.trim()) || names.some(n => clean === n.toLowerCase());\n    if (names.some(n => clean === n.toLowerCase())) { inSec = true; continue; }\n    if (inSec && /^#{1,4}\\s/.test(line.trim())) break;\n    if (inSec) out.push(line);\n  }\n  return out.filter(l => l.trim().startsWith('-') || /^\\d+\\./.test(l.trim()));\n}\nfunction parts(line){ return line.replace(/^[-*\\s]+/,'').replace(/^\\d+\\.\\s+/,'').split('|').map(s=>s.replace(/\\*\\*/g,'').trim()); }\nconst text = $input.first().json.output || '';\nconst today = new Date().toISOString().slice(0,10);\n\nreturn getSection(text, ['Performance Notes']).map(line => { const p = parts(line); return { json: { Date: today, Campaign: p[0]||'', Note: p[1]||'', Action: p[2]||'' } }; });"
+      },
+      "id": "70303b39-2d9c-40c8-bb5a-9ffb8956443b",
+      "name": "Performance Notes Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1072,
+        768
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM",
+          "mode": "list",
+          "cachedResultName": "Ad Creative & Copy Coordinator VA",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1885144202,
+          "mode": "list",
+          "cachedResultName": "Performance_Notes",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM/edit#gid=1885144202"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $json.Date }}",
+            "Campaign": "={{ $json.Campaign }}",
+            "Note": "={{ $json.Note }}",
+            "Action": "={{ $json.Action }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Campaign",
+              "displayName": "Campaign",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Note",
+              "displayName": "Note",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Action",
+              "displayName": "Action",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "0c36c457-53e8-4728-9a50-ee991b997a7e",
+      "name": "Append - Performance_Notes",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1296,
+        768
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "LNFMwFisqnbM0MXM",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM",
+          "mode": "list",
+          "cachedResultName": "Ad Creative & Copy Coordinator VA",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1447020655,
+          "mode": "list",
+          "cachedResultName": "Database",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1TbP2EAnQGoEV5HEzgKsXPJrTvShNbuh_UXyV9B5adTM/edit#gid=1447020655"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        64,
+        160
+      ],
+      "id": "411c8100-d42d-4b03-ba35-f79d329054d5",
+      "name": "Get row(s) in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "LNFMwFisqnbM0MXM",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get row(s) in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekly - Monday 9am": {
+      "main": [
+        [
+          {
+            "node": "Get row(s) in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Fatigue & Specs": {
+      "main": [
+        [
+          {
+            "node": "Summarize All Campaigns",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize All Campaigns": {
+      "main": [
+        [
+          {
+            "node": "AI Agent - Creative & Copy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent - Creative & Copy",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent - Creative & Copy": {
+      "main": [
+        [
+          {
+            "node": "Copy Variations Rows",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Creative Briefs Rows",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Asset Plan Rows",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Testing Plan Rows",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Performance Notes Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Copy Variations Rows": {
+      "main": [
+        [
+          {
+            "node": "Append - Copy_Variations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Creative Briefs Rows": {
+      "main": [
+        [
+          {
+            "node": "Append - Creative_Briefs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Asset Plan Rows": {
+      "main": [
+        [
+          {
+            "node": "Append - Asset_Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Testing Plan Rows": {
+      "main": [
+        [
+          {
+            "node": "Append - Testing_Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Performance Notes Rows": {
+      "main": [
+        [
+          {
+            "node": "Append - Performance_Notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get row(s) in sheet": {
+      "main": [
+        [
+          {
+            "node": "Check Fatigue & Specs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "ea1f5bd7-16cd-4b76-ac70-ebfc5c0f9556",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "0a7e5efd104e90381c60a59fcd47e025ea8ce640cdfc4ee96207fbe5bf72113a"
+  },
+  "nodeGroups": [],
+  "id": "ZSeexdh4jX10doYm",
+  "tags": []
+}
